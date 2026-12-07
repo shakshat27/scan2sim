@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "scan2sim": {
+      "command": "/home/USER/scan2sim/.venv/bin/python",
+      "args": ["-m", "scan2sim.mcp_server"]
+    }
+  }
+}

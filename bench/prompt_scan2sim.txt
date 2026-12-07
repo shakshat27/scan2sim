@@ -1,0 +1,3 @@
+Make this scanned object simulation-ready for Isaac Sim: {glb}
+
+Use the scan2sim tools. Pick the material from what the object is (call list_materials if unsure). Write the result under {out}. If the report warns about scale (for example the scan is in centimetres), redo it with the right scale. When done, reply with the USD path, the mass, and whether validation passed.

@@ -1,0 +1,5 @@
+Make this scanned object simulation-ready for Isaac Sim: {glb}
+
+Use the Blender and Isaac Sim MCP tools the way the team normally does: clean up the mesh, fix scale and orientation (Z-up, metres), add collision, mass and a physics material, and save a USD under {out}/{name}/. When done, reply with the USD path, the mass, and whether it behaves correctly when dropped.
+
+(EDIT THIS FILE tomorrow to match the exact prompt the team really uses, so the comparison is fair.)

@@ -1,0 +1,27 @@
+[project]
+name = "scan2sim"
+version = "0.1.0"
+description = "Deterministic GLB scan -> sim-ready USD (Isaac Sim / PhysX) pipeline"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy",
+    "scipy",
+    "trimesh>=4",
+    "coacd>=1.0.5",
+    "usd-core",
+    "mujoco>=3",
+    "fast-simplification",
+    "pillow",
+    "networkx",
+    "mcp[cli]>=1.2,<2",
+]
+
+[project.scripts]
+scan2sim = "scan2sim.cli:main"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["scan2sim"]
