@@ -19,6 +19,8 @@ cd ~/scan2sim
 
 ## 1. Set up (5 min)
 
+Shortcut: `scripts/setup_ubuntu.sh` runs this whole section, points the MCP config at the venv, and finds Isaac's `python.sh`. The manual version:
+
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
