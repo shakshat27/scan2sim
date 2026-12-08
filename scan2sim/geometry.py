@@ -49,7 +49,8 @@ class LoadedAsset:
         return np.array(self.combined().bounds)
 
 
-def load_glb(path: Path, up: str = "y", scale: float = 1.0) -> LoadedAsset:
+def load_glb(path: Path, up: str = "y", scale: float = 1.0, crop: list[float] | None = None,
+             isolate: bool = False) -> LoadedAsset:
     """Load a GLB/glTF, bake every node transform into its vertices and convert to Z-up metres."""
     path = Path(path)
     scene = trimesh.load(path, force="scene", process=False)
@@ -84,8 +85,158 @@ def load_glb(path: Path, up: str = "y", scale: float = 1.0) -> LoadedAsset:
 
     asset = LoadedAsset(name=_safe_name(path.stem), parts=parts, warnings=warnings, source_faces=source_faces)
     _recentre(asset)
+    if crop is not None:
+        _crop(asset, crop)
+        _recentre(asset)
+    elif isolate:
+        if _isolate(asset):
+            _recentre(asset)
     _check_scale(asset)
     return asset
+
+
+def _isolate(asset: LoadedAsset) -> bool:
+    """Automatically keep only the object of a scan that also captured its surroundings.
+
+    Phone scans usually include the table or floor the object stood on, background fragments and
+    floating specks. No coordinates are needed:
+      1. support surface: the widest near-horizontal layer near the bottom, accepted only if it
+         extends well beyond what stands on it (so a box's top face or a mug's inner floor, which do
+         not, are never mistaken for a table); its faces are removed;
+      2. fragments: faces are grouped into spatial clusters (occupied voxels, joined across small
+         gaps); the biggest cluster is the object, and only clusters that are large relative to it
+         or sit beside it are kept as its parts;
+      3. safety: if that would discard most of the scan, nothing is changed.
+    Deterministic (no randomness). Returns True if faces were removed."""
+    from scipy import ndimage
+
+    parts = asset.parts
+    cent = np.vstack([p.mesh.triangles_center for p in parts])
+    area = np.concatenate([p.mesh.area_faces for p in parts])
+    nz = np.concatenate([p.mesh.face_normals[:, 2] for p in parts])
+    n = len(cent)
+    if n < 50:
+        return False
+    lo, hi = cent.min(axis=0), cent.max(axis=0)
+    ext = hi - lo
+    big = float(ext.max())
+    if big <= 0:
+        return False
+    h = max(big / 100.0, 1e-3)  # voxel size
+    keep = np.ones(n, bool)
+    notes = []
+
+    def clusters(idx):
+        """Spatial clusters of the faces idx: occupied voxels, joined across gaps of about a voxel."""
+        cl = cent[idx]
+        vox = np.floor((cl - cl.min(axis=0)) / h).astype(int)
+        grid = np.zeros(vox.max(axis=0) + 3, bool)
+        grid[vox[:, 0] + 1, vox[:, 1] + 1, vox[:, 2] + 1] = True
+        grid = ndimage.binary_dilation(grid, structure=np.ones((3, 3, 3), bool))
+        lab, nlab = ndimage.label(grid, structure=np.ones((3, 3, 3), bool))
+        return lab[vox[:, 0] + 1, vox[:, 1] + 1, vox[:, 2] + 1], nlab
+
+    # 1. support surface: widest near-horizontal layer low in the scan -----------------------
+    plane_z = None
+    up = np.abs(nz) > 0.8  # either winding: scans have arbitrary face orientation
+    if up.sum() > 20:
+        zb = np.floor((cent[:, 2] - lo[2]) / h).astype(int)
+        hist = np.bincount(zb[up], weights=area[up], minlength=zb.max() + 2)
+        layer = np.convolve(hist, np.ones(3), mode="same")  # +-1 voxel
+        k = int(np.argmax(layer))
+        pz = lo[2] + (k + 0.5) * h
+        in_layer = up & (np.abs(cent[:, 2] - pz) <= 1.5 * h)
+        if area[in_layer].sum() >= 0.10 * area.sum() and pz - lo[2] <= 0.35 * ext[2] + 2 * h:
+            plane_z = pz
+            plane_span = float(np.ptp(cent[in_layer][:, :2], axis=0).max())
+
+    # 2. clusters: the object is the cluster resting on the support (else the biggest) ---------
+    def pick(idx, touch_z):
+        fl, nlab = clusters(idx)
+        cl = cent[idx]
+        ca = np.bincount(fl, weights=area[idx], minlength=nlab + 1)
+        ca[0] = 0
+        zmin = np.full(nlab + 1, np.inf)
+        np.minimum.at(zmin, fl, cl[:, 2])
+        cand = ca.copy()
+        if touch_z is not None:
+            cand[zmin > touch_z + 4 * h] = 0  # floating things cannot be the object
+        main = int(np.argmax(cand))
+        return fl, nlab, ca, main, cand[main] > 0
+
+    idx_all = np.arange(n)
+    removed_plane = False
+    if plane_z is not None:
+        idx = np.nonzero(cent[:, 2] > plane_z + 1.5 * h)[0]
+        if len(idx) >= 50:
+            fl, nlab, ca, main, found = pick(idx, plane_z)
+            if found:
+                mc = cent[idx][fl == main]
+                if plane_span >= 1.5 * float(np.ptp(mc[:, :2], axis=0).max()):
+                    removed_plane = True  # the layer is far wider than what stands on it: a table
+    if removed_plane:
+        keep &= cent[:, 2] > plane_z + 1.5 * h
+        notes.append(f"support surface at z={plane_z - lo[2]:.3f} m removed")
+        idx = np.nonzero(keep)[0]
+        fl, nlab, ca, main, _ = pick(idx, plane_z)
+    else:
+        idx = idx_all
+        fl, nlab, ca, main, _ = pick(idx, None)
+    cl = cent[idx]
+    mc = cl[fl == main]
+    mlo, mhi = mc.min(axis=0), mc.max(axis=0)
+    pad = 0.25 * (mhi - mlo)
+    kept_lab = {main}
+    for c in range(1, nlab + 1):
+        if c == main or ca[c] == 0:
+            continue
+        centre = cl[fl == c].mean(axis=0)
+        beside = bool(((centre >= mlo - pad) & (centre <= mhi + pad)).all())
+        if ca[c] >= 0.2 * ca[main] or (beside and ca[c] >= 0.02 * ca[main]):
+            kept_lab.add(c)
+    ok = np.isin(fl, list(kept_lab))
+    if (~ok).any():
+        keep[idx[~ok]] = False
+        notes.append(f"{nlab - len(kept_lab)} detached fragment(s) removed")
+
+    # 3. safety ------------------------------------------------------------------------------
+    if keep.all():
+        return False
+    if area[keep].sum() < 0.15 * area.sum() or keep.sum() < 50:
+        asset.warnings.append("auto-isolate would have removed most of the scan, so it was skipped "
+                              "(use crop to select the object by hand)")
+        return False
+    start = 0
+    for p in parts:
+        m = len(p.mesh.faces)
+        p.mesh.update_faces(keep[start:start + m])
+        p.mesh.remove_unreferenced_vertices()
+        start += m
+    asset.parts = [p for p in parts if len(p.mesh.faces)]
+    asset.warnings.append(f"auto-isolate kept {int(keep.sum())} of {n} faces: " + "; ".join(notes))
+    return True
+
+
+def _crop(asset: LoadedAsset, box: list[float]) -> None:
+    """Keep only faces whose centroid lies in box = [xmin, ymin, zmin, xmax, ymax, zmax] (metres, in the
+    normalised frame: x/y centred on the scan, z=0 at its lowest point). Removes the table, background
+    and floaters that a phone scan picks up around the object."""
+    if len(box) != 6 or not all(box[i] < box[i + 3] for i in range(3)):
+        raise ValueError("crop must be [xmin, ymin, zmin, xmax, ymax, zmax] with min < max")
+    lo, hi = np.array(box[:3], float), np.array(box[3:], float)
+    kept, before = [], 0
+    for p in asset.parts:
+        before += len(p.mesh.faces)
+        c = p.mesh.triangles_center
+        p.mesh.update_faces(((c >= lo) & (c <= hi)).all(axis=1))
+        p.mesh.remove_unreferenced_vertices()
+        if len(p.mesh.faces):
+            kept.append(p)
+    if not kept:
+        raise ValueError("crop box removed every face; check it against the scan's extents")
+    asset.parts = kept
+    after = sum(len(p.mesh.faces) for p in kept)
+    asset.warnings.append(f"crop kept {after} of {before} faces")
 
 
 def _clean_visual_mesh(mesh: trimesh.Trimesh) -> None:

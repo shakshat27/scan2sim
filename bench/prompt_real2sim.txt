@@ -1,0 +1,5 @@
+Make this scanned object simulation-ready for Isaac Sim: {glb}
+
+You have scan2sim tools. Start with inspect_scan and look at the views. Decide for yourself: what the object is, whether the scan also contains its surroundings (table, floor, background, debris) and, if so, a crop box around the object only. Preview the crop with inspect_scan(crop=...) and correct it if it still contains junk or cuts the object. Choose the material and a realistic mass from what the object is (consider whether it is hollow). Then call make_sim_ready, writing under {out}.
+
+Reply briefly with: what you decided the object is, the crop, material and mass you chose and why, the USD path, and whether validation passed.

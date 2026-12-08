@@ -39,6 +39,8 @@ def make_sim_ready(
     seed: int = 0,
     validate: bool = True,
     usda: bool = False,
+    crop: list[float] | None = None,
+    isolate: bool = False,
 ) -> dict:
     """Convert one scan. Returns the report dict (also written to <out>/<name>/report.json)."""
     glb, out_dir = Path(glb), Path(out_dir)
@@ -55,7 +57,7 @@ def make_sim_ready(
     t_all = time.perf_counter()
 
     t = time.perf_counter()
-    asset = load_glb(glb, up=up, scale=scale)
+    asset = load_glb(glb, up=up, scale=scale, crop=crop, isolate=isolate)
     timings["load_normalize"] = time.perf_counter() - t
 
     t = time.perf_counter()
@@ -86,7 +88,7 @@ def make_sim_ready(
         "source": str(glb),
         "usd": str(usd_path),
         "name": asset.name,
-        "settings": {"material": material, "mass": mass, "scale": scale, "up": up, "quality": quality, "seed": seed},
+        "settings": {"material": material, "mass": mass, "scale": scale, "up": up, "quality": quality, "seed": seed, "crop": crop, "isolate": isolate},
         "geometry": {
             "source_faces": asset.source_faces,
             "visual_parts": len(asset.parts),

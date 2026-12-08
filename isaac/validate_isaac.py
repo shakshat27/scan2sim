@@ -147,22 +147,56 @@ def build_scene(usd_path: Path, pos, quat_wxyz) -> Usd.Stage:
     return stage
 
 
+def body_prim(stage: Usd.Stage) -> Usd.Prim:
+    """The rigid body to track: OBJ itself, or (articulated assets whose root is a plain Xform) the first
+    descendant with RigidBodyAPI named Base, else the first one found."""
+    obj = stage.GetPrimAtPath(OBJ)
+    if obj.HasAPI(UsdPhysics.RigidBodyAPI):
+        return obj
+    bodies = [q for q in Usd.PrimRange(obj) if q.HasAPI(UsdPhysics.RigidBodyAPI)]
+    return next((q for q in bodies if q.GetName() == "Base"), bodies[0] if bodies else obj)
+
+
 def state(stage: Usd.Stage) -> dict:
-    prim = stage.GetPrimAtPath(OBJ)
+    prim = body_prim(stage)
+    obj_prim = stage.GetPrimAtPath(OBJ)
     m = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
     pos = m.ExtractTranslation()
     zx, zy, zz = m[2][0], m[2][1], m[2][2]  # body z-axis in world (row-vector convention)
     n = math.sqrt(zx * zx + zy * zy + zz * zz) or 1.0
     tilt = math.degrees(math.acos(max(-1.0, min(1.0, zz / n))))
-    cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_, UsdGeom.Tokens.guide])
-    rng = cache.ComputeWorldBound(prim).ComputeAlignedRange()
+    # lowest collider vertex in world space. The aligned bbox of a tilted body reaches below the
+    # real lowest point, which made every tilted resting object look like it sank.
+    low = float("inf")
+    for q in Usd.PrimRange(obj_prim):
+        mq = UsdGeom.Xformable(q).ComputeLocalToWorldTransform(Usd.TimeCode.Default()) if q.IsA(UsdGeom.Xformable) else None
+        if q.IsA(UsdGeom.Mesh) and "/colliders/" in q.GetPath().pathString:
+            for pt in UsdGeom.Mesh(q).GetPointsAttr().Get() or []:
+                low = min(low, mq.Transform(Gf.Vec3d(pt))[2])
+        elif mq is not None and q.HasAPI(UsdPhysics.CollisionAPI) and "/colliders/" not in q.GetPath().pathString:
+            # primitive-based assets: Cube / Cylinder / Mesh prims that carry CollisionAPI themselves
+            pts = []
+            if q.IsA(UsdGeom.Cube):
+                h = UsdGeom.Cube(q).GetSizeAttr().Get() / 2
+                pts = [(sx * h, sy * h, sz * h) for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)]
+            elif q.IsA(UsdGeom.Cylinder):
+                c = UsdGeom.Cylinder(q)
+                r, hh, ax = c.GetRadiusAttr().Get(), c.GetHeightAttr().Get() / 2, c.GetAxisAttr().Get()
+                for k in range(16):
+                    u, v = r * math.cos(2 * math.pi * k / 16), r * math.sin(2 * math.pi * k / 16)
+                    for e in (-hh, hh):
+                        pts.append({"X": (e, u, v), "Y": (u, e, v)}.get(ax, (u, v, e)))
+            elif q.IsA(UsdGeom.Mesh):
+                pts = UsdGeom.Mesh(q).GetPointsAttr().Get() or []
+            for pt in pts:
+                low = min(low, mq.Transform(Gf.Vec3d(*[float(t) for t in pt]))[2])
     vel = prim.GetAttribute("physics:velocity").Get() if prim.GetAttribute("physics:velocity") else None
     ang = prim.GetAttribute("physics:angularVelocity").Get() if prim.GetAttribute("physics:angularVelocity") else None
     finite = all(math.isfinite(v) for v in (pos[0], pos[1], pos[2]))
     return {
         "pos": [float(pos[0]), float(pos[1]), float(pos[2])],
         "tilt_deg": tilt,
-        "min_z": float(rng.GetMin()[2]) if not rng.IsEmpty() else float("nan"),
+        "min_z": low if low != float("inf") else float("nan"),
         "speed": math.sqrt(sum(float(v) ** 2 for v in vel)) if vel is not None else None,
         "vz": float(vel[2]) if vel is not None else None,
         "ang_speed_deg": math.sqrt(sum(float(v) ** 2 for v in ang)) if ang is not None else None,
@@ -193,7 +227,7 @@ def random_quat(rng: random.Random):
 # ============================================================ tests
 
 
-def rest_test(usd: Path, expect_stable: bool, max_tilt: float = 5.0) -> dict:
+def rest_test(usd: Path, expect_stable: bool, max_tilt: float | None = 5.0, sink_tol: float = 0.003) -> dict:
     stage = build_scene(usd, (0, 0, 0.001), quat_axis_angle((1, 0, 0), 1.0))
     s0 = state(stage)
     simulated = run_physics(2.0)
@@ -202,7 +236,9 @@ def rest_test(usd: Path, expect_stable: bool, max_tilt: float = 5.0) -> dict:
     drift = math.hypot(s1["pos"][0] - s0["pos"][0], s1["pos"][1] - s0["pos"][1])
     exploded = not s1["finite"] or (s1["speed"] or 0) > 5 or s1["pos"][2] > 1.0
     if expect_stable:
-        passed = not exploded and drift < 0.01 and s1["tilt_deg"] < max_tilt and s1["min_z"] > -0.003
+        # max_tilt None (curved base): which facet a rounded body rests on is arbitrary, so tilt is not judged
+        passed = (not exploded and drift < 0.01 and (max_tilt is None or s1["tilt_deg"] < max_tilt)
+                  and s1["min_z"] > -sink_tol)
     else:
         passed = not exploded and s1["tilt_deg"] >= 5
     return {"name": "rest", "passed": passed, "expected_stable": expect_stable, "simulated_s": round(simulated, 3),
@@ -210,7 +246,7 @@ def rest_test(usd: Path, expect_stable: bool, max_tilt: float = 5.0) -> dict:
             "exploded": exploded}
 
 
-def drop_test(usd: Path, height=0.3, trials=3) -> tuple[dict, dict]:
+def drop_test(usd: Path, height=0.3, trials=3, sink_tol: float = 0.003) -> tuple[dict, dict]:
     rng = random.Random(0)
     r = radius(usd)
     runs, alive = [], None
@@ -222,7 +258,7 @@ def drop_test(usd: Path, height=0.3, trials=3) -> tuple[dict, dict]:
         early = state(stage)
         if alive is None:
             fell = start["pos"][2] - early["pos"][2]
-            px = physx_position(OBJ)
+            px = physx_position(body_prim(stage).GetPath().pathString)
             px_fell = (start["pos"][2] - px[2]) if px else None
             note = ""
             if fell <= 0.05:
@@ -233,19 +269,27 @@ def drop_test(usd: Path, height=0.3, trials=3) -> tuple[dict, dict]:
             alive = {"name": "alive", "passed": fell > 0.05, "fell_in_0.25s_m": round(fell, 4),
                      "physx_fell_m": round(px_fell, 4) if px_fell is not None else None, "note": note}
         run_physics(2.25)
-        tail_vz = 0.0
-        for _ in range(10):  # sample the last 0.5 s: an oscillating body can read ~0 at a single instant
-            run_physics(0.05)
-            st_ = state(stage)
-            if st_["vz"] is not None:
-                tail_vz = max(tail_vz, abs(st_["vz"]))
+        # wait for the body to settle: judge the last 0.5 s window, and if it is still moving give it
+        # more time (a big heavy body tumbling from a random pose needs longer than 2.75 s), up to 8 s more
+        for _window in range(17):
+            tail_vz = 0.0
+            prev_z = state(stage)["pos"][2]
+            for _ in range(10):
+                run_physics(0.05)
+                st_ = state(stage)
+                # vertical speed from the actual position change: a sleeping PhysX body keeps its stale
+                # last velocity in USD (measured 2026-12-08: box at rest reads vz=0.024 forever)
+                tail_vz = max(tail_vz, abs(st_["pos"][2] - prev_z) / 0.05)
+                prev_z = st_["pos"][2]
+            if tail_vz < 0.02:
+                break
         end = state(stage)
-        end["vz"] = tail_vz if end["vz"] is not None else None
+        end["vz"] = tail_vz
         stop_physics()
         exploded = not end["finite"] or end["pos"][2] > z0 + 0.1 or (end["speed"] or 0) > 20
         # calm = at rest or rolling smoothly; jitter/bouncing shows up as vertical velocity
         settled = end["vz"] is None or (abs(end["vz"]) < 0.02 and (end["speed"] or 0) < 0.5)
-        sank = end["min_z"] < -0.003
+        sank = end["min_z"] < -sink_tol
         runs.append({"trial": t, "settled": settled, "sank": sank, "exploded": exploded,
                      "resting_min_z": round(end["min_z"], 5), "final_speed": end["speed"]})
     passed = all(x["settled"] and not x["sank"] and not x["exploded"] for x in runs)
@@ -267,9 +311,12 @@ def report_flags(usd: Path) -> tuple[bool, bool]:
 def validate(usd: Path) -> dict:
     t = time.perf_counter()
     try:
-        drop, alive = drop_test(usd)
         stable, flat = report_flags(usd)
-        tests = [alive, rest_test(usd, stable, max_tilt=5.0 if flat else 15.0), drop]
+        # flat base: 3 mm. Curved base rests on a hull vertex/edge, where PhysX showed 4-7 mm of point
+        # penetration (measured 2026-12-08 on a sphere and a blob), so allow 1 cm there.
+        tol = 0.003 if flat else 0.01
+        drop, alive = drop_test(usd, sink_tol=tol)
+        tests = [alive, rest_test(usd, stable, max_tilt=5.0 if flat else None, sink_tol=tol), drop]
         res = {"usd": str(usd), "passed": all(x["passed"] for x in tests), "tests": tests}
     except Exception as e:
         res = {"usd": str(usd), "passed": False, "error": f"{type(e).__name__}: {e}"}

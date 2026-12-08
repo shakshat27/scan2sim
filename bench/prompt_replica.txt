@@ -1,0 +1,5 @@
+Build a high-fidelity multi-part replica of the scanned object and export it as USD, following the recipe in docs/REPLICA_RECIPE.md exactly (read it first). Use only the scan2sim MCP tools. Inputs:
+SCAN_GLB: {glb}
+CAPTURE_FOLDER: {capture}
+OUTPUT_DIR: {out}
+Write every file under OUTPUT_DIR. End with the report described in the recipe.

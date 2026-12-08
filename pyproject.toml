@@ -13,6 +13,7 @@ dependencies = [
     "mujoco>=3",
     "fast-simplification",
     "pillow",
+    "pillow-heif",
     "networkx",
     "mcp[cli]>=1.2,<2",
 ]
