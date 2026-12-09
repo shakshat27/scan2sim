@@ -148,6 +148,19 @@ def main(argv=None) -> int:
     cp.add_argument("ref", type=Path, help="ref_clean.glb from `scan2sim clean`")
     cp.add_argument("-o", "--out", type=Path, default=Path("out_compare"))
     cp.add_argument("--up", choices=["y", "z"], default="y", help="up axis of a GLB model (USD is always Z)")
+    vd = sub.add_parser("volume", help="regions where the model is missing volume or invented some, in metres")
+    vd.add_argument("model", type=Path)
+    vd.add_argument("--ref", type=Path, required=True, help="ref_clean.glb from `scan2sim clean`")
+    vd.add_argument("-o", "--out", type=Path, default=Path("out_volume"))
+    vd.add_argument("--tol", type=float, default=None, help="distance in metres that counts as missing (default: auto)")
+    vd.add_argument("--up", choices=["y", "z"], default="y", help="up axis of a GLB model (USD is always Z)")
+    sc = sub.add_parser("section", help="cross-section outlines and extent profile of the reference")
+    sc.add_argument("ref", type=Path, help="ref_clean.glb from `scan2sim clean`")
+    sc.add_argument("--axis", choices=["x", "y", "z"], default="z")
+    sc.add_argument("--n", type=int, default=6)
+    sc.add_argument("--at", type=float, nargs="*", default=None, help="slice positions in metres (overrides --n)")
+    sc.add_argument("--model", type=Path, default=None, help="overlay this model's slices in red")
+    sc.add_argument("-o", "--out", type=Path, default=Path("out_sections"))
     r = sub.add_parser("run", help="one command: convert + Isaac Sim PhysX check + render PNG")
     r.add_argument("glb", type=Path)
     _common(r)
@@ -231,6 +244,16 @@ def main(argv=None) -> int:
                                              "scan_to_model_pct_diag", "size_model_m", "size_scan_m", "mirror", "parts",
                                              "triangles", "gate", "gate_passed", "overlay")}, indent=1))
         return 0 if r["gate_passed"] else 1
+    if a.cmd == "volume":
+        from .volume_diff import volume_diff
+
+        print(json.dumps(volume_diff(a.model, a.ref, a.out, up=a.up, tol=a.tol), indent=1))
+        return 0
+    if a.cmd == "section":
+        from .section import sections
+
+        print(json.dumps(sections(a.ref, a.axis, a.n, a.at, a.model, a.out), indent=1))
+        return 0
     if a.cmd == "run":
         return _run_all(a)
     if a.cmd == "make":

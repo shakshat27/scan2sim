@@ -54,6 +54,17 @@ def clean_scan(glb: Path, out_dir: Path, crop: list[float] | None = None, up: st
     m.apply_translation(-np.array([(m.bounds[0][0] + m.bounds[1][0]) / 2, (m.bounds[0][1] + m.bounds[1][1]) / 2,
                                    m.bounds[0][2]]))
     m.fix_normals()
+    # floor-skirt check: a reference whose lowest slab is much wider than its middle usually still holds the floor
+    z = m.vertices[:, 2]
+    h = float(z.max() - z.min()) or 1.0
+
+    def _foot(sel) -> float:
+        v = m.vertices[sel]
+        return float(np.ptp(v[:, 0]) * np.ptp(v[:, 1])) if len(v) > 10 else 0.0
+
+    low, mid = _foot(z < 0.08 * h), _foot((z > 0.25 * h) & (z < 0.75 * h))
+    ratio = round(low / mid, 2) if mid > 0 else None
+    skirt = bool(ratio is not None and ratio > 1.25)
     out = out_dir / "ref_clean.glb"
     # export in glTF Y-up so any viewer/loader (load_glb included) reads it back the same way
     mm = m.copy()
@@ -66,6 +77,11 @@ def clean_scan(glb: Path, out_dir: Path, crop: list[float] | None = None, up: st
         "specks_removed": len(comps) - len(keep),
         "yaw_removed_deg": round(yaw, 3),
         "size_m": [round(float(v), 4) for v in m.extents],
+        "footprint_low_vs_mid": ratio,
+        "floor_skirt_suspected": skirt,
     }
+    if skirt:
+        info["hint"] = ("the lowest slab is much wider than the middle: the floor or a neighbour is probably still "
+                        "inside the crop. Raise the crop's lower z limit or tighten x/y, and preview all sides again.")
     (out_dir / "clean.json").write_text(json.dumps(info, indent=1))
     return info

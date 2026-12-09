@@ -77,13 +77,34 @@ def iterate(script: Path, ref: Path, out: Path, timeout: int = 900) -> dict:
         "image": str((rd / "round.png").resolve()) if r["status"] == "success" else None,
         "glb": str((rd / "model.glb").resolve()),
     }
+    try:  # where volume is missing or invented, compact; the full list is volume_diff.json in the round folder
+        from .volume_diff import volume_diff
+
+        v = volume_diff(rd / "model.glb", Path(ref), rd)
+        res["volume"] = {
+            "missing_total_cm2": v["missing_total_cm2"],
+            "missing_regions": [{k: x[k] for k in ("area_cm2", "box_script_m", "mean_gap_cm", "nearest_part")}
+                                for x in v["missing_regions"][:5]],
+            "invented_parts": [{k: x[k] for k in ("part", "mean_gap_cm")} for x in v["invented_parts"][:5]],
+            "note": "classify each region as a real feature or scan junk (with a reason) before stopping",
+        }
+    except Exception as e:
+        res["volume"] = {"error": f"{type(e).__name__}: {e}"}
     prev = out / f"r{n - 1}" / "round.json"
     if prev.exists():
+        import difflib
+
+        a = (out / f"r{n - 1}" / "build.py").read_text().splitlines()
+        b = (rd / "build.py").read_text().splitlines()
+        res["script_lines_changed"] = sum(1 for ln in difflib.ndiff(a, b) if ln[:2] in ("+ ", "- "))
         p = json.loads(prev.read_text())
         d_iou = round(res["iou_min"] - p["iou_min"], 4)
         d_p90 = round(p["p90_model_to_scan"] - res["p90_model_to_scan"], 3)  # positive = better
-        res["gain"] = {"d_iou_min": d_iou, "d_p90_model_to_scan": d_p90,
-                       "verdict": "gain" if (d_iou > IOU_EPS or d_p90 > P90_EPS) else "no measurable gain"}
+        if res["script_lines_changed"] < 3:  # a round that changed nothing says nothing about gain
+            verdict = "no change: the script was not edited, so this is NOT a gain verdict. Do not stop on it."
+        else:
+            verdict = "gain" if (d_iou > IOU_EPS or d_p90 > P90_EPS) else "no measurable gain"
+        res["gain"] = {"d_iou_min": d_iou, "d_p90_model_to_scan": d_p90, "verdict": verdict}
     else:
         res["gain"] = None
     (rd / "round.json").write_text(json.dumps(res, indent=1))

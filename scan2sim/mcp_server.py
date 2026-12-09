@@ -237,6 +237,41 @@ def compare_to_scan(model_path: str, ref_glb: str, out_dir: str = "out_compare",
 
 
 @mcp.tool()
+def sections(ref_glb: str, axis: str = "z", n: int = 6, at: list[float] | None = None, model_path: str | None = None,
+             out_dir: str = "out_sections", max_px: int = 900) -> list:
+    """Cross-sections of the reference: the exact outline of the scan at chosen heights (axis x, y or z; n evenly
+    spaced slices, or `at` = positions in metres), as simplified polygons in the build frame, plus an extent
+    profile along the axis (a steady change = slanted face, a step = protruding block or recess). Silhouettes
+    hide slanted plates and protrusions; slices do not. Take outlines from here instead of guessing, and slice
+    the other axes too. With model_path, the model's slices are drawn in red over the scan's black (script frame,
+    unaligned). Returns JSON and a slice sheet image. Use at most 2-3 calls per object (each is ~5k tokens)."""
+    from .section import sections as _sections
+
+    try:
+        r = _sections(Path(ref_glb), axis, max(1, min(n, 12)), at, Path(model_path) if model_path else None,
+                      Path(out_dir))
+    except Exception as e:
+        return [json.dumps({"status": "error", "message": f"{type(e).__name__}: {e}"})]
+    return [json.dumps({k: v for k, v in r.items() if k != "image"}), _small(r["image"], max_px)]
+
+
+@mcp.tool()
+def missing_volume(model_path: str, ref_glb: str, out_dir: str = "out_volume", tol_m: float | None = None) -> str:
+    """Where is the model missing volume or has it invented some? After the same alignment as compare_to_scan,
+    returns connected regions of scan surface that no model part covers (area, box in metres in the build frame
+    AND in the model's own script frame, gap in cm, nearest part) and model parts that mostly lie outside the
+    scan (guessed or misplaced). Regions are evidence, not verdicts: classify each as a real feature or scan junk
+    (floor, neighbour, never-captured surface) and say why before editing. Needs a CLEAN reference (check
+    size_scan_m first: a polluted crop turns floor into 'missing' regions)."""
+    from .volume_diff import volume_diff
+
+    try:
+        return json.dumps(volume_diff(Path(model_path), Path(ref_glb), Path(out_dir), tol=tol_m))
+    except Exception as e:
+        return json.dumps({"status": "error", "message": f"{type(e).__name__}: {e}"})
+
+
+@mcp.tool()
 def iterate_round(script_path: str, ref_glb: str, rounds_dir: str) -> list:
     """ONE build-and-check round in one call: fresh headless Blender build -> 6-side render -> compare against
     ref_clean.glb -> gain vs the previous round. Round N is written to rounds_dir/rN/. Returns compact JSON
